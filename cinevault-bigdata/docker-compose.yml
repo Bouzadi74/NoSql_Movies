@@ -1,0 +1,102 @@
+services:
+  hbase:
+    image: jcjabouille/hbase-standalone:2.4.16
+    container_name: cinevault-hbase
+    environment:
+      HBASE_MASTER_PORT: "16000"
+      HBASE_REGION_PORT: "16020"
+      HBASE_MASTER_OPTS: "-Xmx512m"
+      HBASE_REGIONSERVER_OPTS: "-Xmx512m"
+      HBASE_CONF_hbase_cluster_distributed: "false"
+      HBASE_CONF_zookeeper_session_timeout: "120000"
+    entrypoint:
+      - /bin/bash
+      - -lc
+      - |
+        export HBASE_MASTER_PORT="$${HBASE_MASTER_PORT:-16000}"
+        export HBASE_REGION_PORT="$${HBASE_REGION_PORT:-16020}"
+        /entrypoint.sh &
+        EPID=$$!
+        for i in $$(seq 1 60); do
+          if echo "status 'simple'" | /hbase/bin/hbase shell -n 2>/dev/null | grep -qi "active master"; then
+            break
+          fi
+          sleep 5
+        done
+        /hbase/bin/hbase-daemon.sh start thrift
+        wait $$EPID
+    ports:
+      - "16010:16010"
+      - "9090:9090"
+      - "9095:9095"
+    volumes:
+      - hbase_data_v3:/hbase-data
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'status \"simple\"' | /hbase/bin/hbase shell -n 2>/dev/null | grep -qi 'active master'"]
+      interval: 20s
+      timeout: 30s
+      retries: 15
+      start_period: 180s
+    networks:
+      - cinevault-network
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    container_name: cinevault-backend
+    depends_on:
+      hbase:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      TMDB_API_KEY: ${TMDB_API_KEY}
+      TMDB_BASE_URL: ${TMDB_BASE_URL}
+      API_HOST: ${API_HOST}
+      API_PORT: ${API_PORT}
+      HBASE_HOST: ${HBASE_HOST}
+      HBASE_PORT: ${HBASE_PORT}
+      ZOOKEEPER_HOST: ${ZOOKEEPER_HOST}
+      ZOOKEEPER_PORT: ${ZOOKEEPER_PORT}
+      SECRET_KEY: ${SECRET_KEY}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    networks:
+      - cinevault-network
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.frontend
+    container_name: cinevault-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: ${BACKEND_URL}
+      STREAMLIT_SERVER_PORT: ${FRONTEND_PORT}
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./frontend:/app
+    networks:
+      - cinevault-network
+
+networks:
+  cinevault-network:
+    driver: bridge
+
+volumes:
+  hbase_data:
+    driver: local
+  hbase_data_v2:
+    driver: local
+  hbase_data_v3:
+    driver: local
